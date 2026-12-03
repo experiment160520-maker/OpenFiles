@@ -190,7 +190,7 @@ class MainActivity : ComponentActivity() {
                                 }
                                 if (isFolder || loc is Loc.Category || inTrash) {
                                     SortBy.entries.forEach { s -> DropdownMenuItem({ Text("Sort by ${s.name.lowercase()}") }, { pane.sort = s; pane.reload(); menu = false }) }
-                                    DropdownMenuItem({ Text(if (vm.prefs.grid) "List view" else "Grid view") }, { vm.prefs.setGrid(!vm.prefs.grid); menu = false })
+                                    DropdownMenuItem({ Text(if (vm.prefs.grid) "List view" else "Grid view") }, { vm.prefs.updateGrid(!vm.prefs.grid); menu = false })
                                     DropdownMenuItem({ Text(if (vm.prefs.showHidden) "Hide hidden files" else "Show hidden files") }, { vm.setHidden(!vm.prefs.showHidden); menu = false })
                                 }
                                 DropdownMenuItem({ Text(if (vm.dual) "Single pane" else "Dual pane") }, { vm.dual = !vm.dual; vm.active = 0; menu = false })

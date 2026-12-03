@@ -115,9 +115,9 @@ fun SettingsScreen(vm: BrowserViewModel) {
         Switch(v, set, colors = SwitchDefaults.colors(checkedTrackColor = Teal))
     }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        Toggle("Dark content", "Default is light content under a dark toolbar", p.dark, p::setDark)
+        Toggle("Dark content", "Default is light content under a dark toolbar", p.dark, p::updateDark)
         Toggle("Show hidden files", "Files starting with a dot", p.showHidden, vm::setHidden)
-        Toggle("Grid view", "Thumbnails instead of rows", p.grid, p::setGrid)
+        Toggle("Grid view", "Thumbnails instead of rows", p.grid, p::updateGrid)
         HorizontalDivider()
         Column(Modifier.padding(16.dp)) {
             Text("Privacy", fontSize = 18.sp, fontWeight = FontWeight.Bold)
