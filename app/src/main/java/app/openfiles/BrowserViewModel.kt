@@ -7,7 +7,6 @@ import androidx.lifecycle.viewModelScope
 import androidx.work.WorkManager
 import app.openfiles.data.*
 import app.openfiles.ops.Ops
-import app.openfiles.ops.OpControl
 import app.openfiles.ops.uniqueFile
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -78,7 +77,7 @@ class BrowserViewModel(private val app: Application) : AndroidViewModel(app) {
     fun rename(i: FileItem, n: String) { i.file.renameTo(File(i.file.parentFile, n)); reloadAll() }
 
     // progress
-    fun togglePause() { paused = !paused; OpControl.paused = paused }
+    fun togglePause() { paused = !paused; app.openfiles.ops.OpControl.paused = paused }
     fun cancelOp() { op?.let { WorkManager.getInstance(app).cancelWorkById(it.id) } }
     fun dismissOp() { op = null }
 

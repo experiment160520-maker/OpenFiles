@@ -13,7 +13,7 @@ enum class Cat(val label: String, val grouped: Boolean = false) {
 /** Category views come from the local MediaStore index: instant, no directory walking, no network. */
 object MediaRepo {
     private val URI = MediaStore.Files.getContentUri("external")
-    private val NOT_DIR = "format != 12289"
+    private val NOT_DIR = "${C.FORMAT} != 12289"
     private fun like(vararg ext: String) = "(" + ext.joinToString(" OR ") { "${C.DATA} LIKE '%.$it'" } + ")"
 
     private fun where(c: Cat): Pair<String, Array<String>> = when (c) {

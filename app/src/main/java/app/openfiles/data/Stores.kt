@@ -12,9 +12,9 @@ class Prefs(ctx: Context) {
     var dark by mutableStateOf(sp.getBoolean("dark", false)); private set
     var showHidden by mutableStateOf(sp.getBoolean("hidden", false)); private set
     var grid by mutableStateOf(sp.getBoolean("grid", false)); private set
-    fun updateDark(v: Boolean) { dark = v; sp.edit().putBoolean("dark", v).apply() }
+    fun setDark(v: Boolean) { dark = v; sp.edit().putBoolean("dark", v).apply() }
     fun setHidden(v: Boolean) { showHidden = v; sp.edit().putBoolean("hidden", v).apply() }
-    fun updateGrid(v: Boolean) { grid = v; sp.edit().putBoolean("grid", v).apply() }
+    fun setGrid(v: Boolean) { grid = v; sp.edit().putBoolean("grid", v).apply() }
 }
 
 object Bookmarks {
