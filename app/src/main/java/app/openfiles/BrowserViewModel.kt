@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.work.WorkManager
 import app.openfiles.data.*
 import app.openfiles.ops.OpControl
+import app.openfiles.ui.DirCounts
 import app.openfiles.ops.Ops
 import app.openfiles.ops.uniqueFile
 import kotlinx.coroutines.Job
@@ -38,7 +39,7 @@ class BrowserViewModel(private val app: Application) : AndroidViewModel(app) {
     init { panes[0].go(Loc.Home); panes[1].go(Loc.Folder(volumes[0].dir)) }
 
     fun refreshVolumes() { volumes = Volumes.list(app) }
-    fun reloadAll() { FsIndex.invalidate(); app.openfiles.ui.DirCounts.clear(); panes.forEach { it.reload() } }
+    fun reloadAll() { FsIndex.invalidate(); DirCounts.clear(); panes.forEach { it.reload() } }
     fun setHidden(v: Boolean) { prefs.setHidden(v); panes.forEach { it.reload() } }
     fun toggleBookmark(path: String) { bookmarks = Bookmarks.toggle(app, path) }
     fun selectedPaths() = pane.selection.pick(pane.items).map { it.path }
