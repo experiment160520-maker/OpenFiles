@@ -6,6 +6,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.work.WorkManager
 import app.openfiles.data.*
+import app.openfiles.ops.OpControl
 import app.openfiles.ops.Ops
 import app.openfiles.ops.uniqueFile
 import kotlinx.coroutines.Job
@@ -17,6 +18,7 @@ data class OpState(val id: UUID, val label: String, val done: Int, val total: In
 sealed interface Viewer {
     data class Images(val items: List<FileItem>, val index: Int) : Viewer
     data class Audio(val items: List<FileItem>, val index: Int) : Viewer
+    data class Video(val items: List<FileItem>, val index: Int) : Viewer
 }
 
 class BrowserViewModel(private val app: Application) : AndroidViewModel(app) {
@@ -36,8 +38,8 @@ class BrowserViewModel(private val app: Application) : AndroidViewModel(app) {
     init { panes[0].go(Loc.Home); panes[1].go(Loc.Folder(volumes[0].dir)) }
 
     fun refreshVolumes() { volumes = Volumes.list(app) }
-    fun reloadAll() { panes.forEach { it.reload() } }
-    fun setHidden(v: Boolean) { prefs.setHidden(v); reloadAll() }
+    fun reloadAll() { FsIndex.invalidate(); app.openfiles.ui.DirCounts.clear(); panes.forEach { it.reload() } }
+    fun setHidden(v: Boolean) { prefs.setHidden(v); panes.forEach { it.reload() } }
     fun toggleBookmark(path: String) { bookmarks = Bookmarks.toggle(app, path) }
     fun selectedPaths() = pane.selection.pick(pane.items).map { it.path }
 
@@ -77,7 +79,7 @@ class BrowserViewModel(private val app: Application) : AndroidViewModel(app) {
     fun rename(i: FileItem, n: String) { i.file.renameTo(File(i.file.parentFile, n)); reloadAll() }
 
     // progress
-    fun togglePause() { paused = !paused; app.openfiles.ops.OpControl.paused = paused }
+    fun togglePause() { paused = !paused; OpControl.paused = paused }
     fun cancelOp() { op?.let { WorkManager.getInstance(app).cancelWorkById(it.id) } }
     fun dismissOp() { op = null }
 

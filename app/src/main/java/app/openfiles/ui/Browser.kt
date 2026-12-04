@@ -1,7 +1,7 @@
 package app.openfiles.ui
 
 import androidx.compose.foundation.*
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.*
@@ -13,27 +13,40 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.openfiles.*
 import app.openfiles.data.*
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
+
+/** Cached "N items" per folder, 2 lookups at a time, so fast scrolling never queues up hundreds of directory reads. */
+object DirCounts {
+    private val cache = android.util.LruCache<String, Int>(3000)
+    private val gate = Semaphore(2)
+    fun peek(p: String): Int? = cache.get(p)
+    fun clear() = cache.evictAll()
+    suspend fun get(p: String): Int = cache.get(p) ?: withContext(Dispatchers.IO) { gate.withPermit { File(p).list()?.size ?: 0 } }.also { cache.put(p, it) }
+}
 
 @Composable
 fun PaneView(vm: BrowserViewModel, pane: Pane, index: Int, modifier: Modifier, onOpen: (Pane, FileItem) -> Unit) {
     val isActive = vm.active == index
     Column(modifier.background(MaterialTheme.colorScheme.background)
         .then(if (vm.dual && isActive) Modifier.border(2.dp, Teal) else Modifier)
-        .pointerInput(Unit) { awaitPointerEventScope { while (true) { awaitPointerEvent(PointerEventPass.Initial); vm.active = index } } }) {
+        .then(if (vm.dual) Modifier.pointerInput(Unit) { awaitPointerEventScope { while (true) { awaitPointerEvent(PointerEventPass.Initial); vm.active = index } } } else Modifier)) {
         when (val l = pane.loc) {
             Loc.Home -> HomeScreen(vm, pane)
             is Loc.Folder -> { Breadcrumb(vm, pane, l.dir); ItemsView(vm, pane, onOpen) }
@@ -88,13 +101,16 @@ fun PaneView(vm: BrowserViewModel, pane: Pane, index: Int, modifier: Modifier, o
 @Composable
 fun ItemsView(vm: BrowserViewModel, pane: Pane, onOpen: (Pane, FileItem) -> Unit, showPath: Boolean = false, trash: Boolean = false) {
     val ctx = LocalContext.current
+    val cat = (pane.loc as? Loc.Category)?.cat
+    val grid = (vm.prefs.grid || cat == Cat.IMAGES || cat == Cat.VIDEOS) && !trash
+    val orig = remember(pane.items, trash) { if (trash) TrashStore.map(ctx) else emptyMap() }
     when {
         pane.items.isEmpty() && pane.loading -> LinearProgressIndicator(Modifier.fillMaxWidth(), color = Teal)
         pane.items.isEmpty() -> Box(Modifier.fillMaxSize(), Alignment.Center) { Text("Empty", color = MaterialTheme.colorScheme.onSurfaceVariant) }
-        vm.prefs.grid && !trash -> FileGrid(pane, onOpen)
-        else -> {
+        grid -> FileGrid(pane, onOpen)
+        else -> Column(Modifier.fillMaxSize()) {
             if (pane.loading) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Teal)
-            FileList(pane, onOpen, when { showPath -> { i -> i.file.parent }; trash -> { i -> TrashStore.origOf(ctx, i.path) }; else -> null })
+            FileList(pane, onOpen, when { showPath -> { f: FileItem -> f.file.parent }; trash -> { f: FileItem -> orig[f.path] }; else -> null })
         }
     }
 }
@@ -102,61 +118,100 @@ fun ItemsView(vm: BrowserViewModel, pane: Pane, onOpen: (Pane, FileItem) -> Unit
 private fun open(pane: Pane, i: FileItem, onOpen: (Pane, FileItem) -> Unit) =
     if (i.isDir && pane.loc !is Loc.Trash) pane.go(Loc.Folder(i.file)) else onOpen(pane, i)
 
+@Composable private fun RowIcon(f: FileItem) {
+    if (f.kind == Kind.IMAGE || f.kind == Kind.VIDEO || f.kind == Kind.APK) {
+        Box(Modifier.size(46.dp).clip(RoundedCornerShape(6.dp))) {
+            Thumb(f, Modifier.fillMaxSize(), 128, 40.dp)
+            if (f.kind == Kind.VIDEO) Icon(Icons.Default.PlayArrow, null, tint = Color.White, modifier = Modifier.align(Alignment.Center).size(22.dp))
+        }
+    } else ItemIcon(f, 46.dp)
+}
+
+private fun initialSub(f: FileItem, subtitleOf: ((FileItem) -> String?)?): String =
+    subtitleOf?.invoke(f) ?: if (f.isDir) (DirCounts.peek(f.path)?.let { "$it items" } ?: "") else Fmt.size(f.size)
+
 @Composable
 fun FileList(pane: Pane, onOpen: (Pane, FileItem) -> Unit, subtitleOf: ((FileItem) -> String?)? = null) {
     val state = rememberLazyListState(); val items = pane.items; val sel = pane.selection
+    val haptic = LocalHapticFeedback.current
     var anchor by remember { mutableIntStateOf(-1) }
-    fun indexAt(y: Float) = state.layoutInfo.visibleItemsInfo.firstOrNull { y >= it.offset && y < it.offset + it.size }?.index
+    var dragY by remember { mutableFloatStateOf(0f) }
+    var dragging by remember { mutableStateOf(false) }
+    var viewH by remember { mutableFloatStateOf(0f) }
+    fun indexAt(y: Float): Int? = state.layoutInfo.visibleItemsInfo.firstOrNull { y >= it.offset && y < it.offset + it.size }?.index
+    fun extend() { indexAt(dragY)?.let { if (anchor >= 0) sel.dragTo(anchor, it) } }
+    AutoScroll(dragging, { dragY }, { viewH }, { state.scrollBy(it) }) { extend() }
 
-    LazyColumn(state = state, modifier = Modifier.fillMaxSize().pointerInput(items) {
-        detectDragGesturesAfterLongPress(
-            onDragStart = { o -> indexAt(o.y)?.let { anchor = it; sel.beginDrag(it) } },
-            onDrag = { c, _ -> indexAt(c.position.y)?.let { if (anchor >= 0) sel.dragTo(anchor, it) } })
-    }) {
-        items(items.size, key = { items[it].path }) { i ->
-            val it = items[i]; val checked = sel.isSelected(i); val active = sel.active
-            Row(Modifier.fillMaxWidth().height(68.dp)
-                .background(if (checked) Teal.copy(alpha = .18f) else Color.Transparent)
-                .clickable { if (active) sel.toggle(i) else open(pane, it, onOpen) }
-                .padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (active) Checkbox(checked, { sel.toggle(i) }, colors = CheckboxDefaults.colors(checkedColor = Teal))
-                ItemIcon(it, 46.dp)
-                Column(Modifier.weight(1f).padding(start = 14.dp)) {
-                    Text(it.name, fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    val sub by produceState(subtitleOf?.invoke(it) ?: if (it.isDir) "" else Fmt.size(it.size), it) {
-                        if (it.isDir && subtitleOf == null) value = withContext(Dispatchers.IO) { "${it.file.list()?.size ?: 0} items" }
-                    }
-                    Text(sub, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Box(Modifier.fillMaxSize()) {
+        LazyColumn(state = state, modifier = Modifier.fillMaxSize().onSizeChanged { viewH = it.height.toFloat() }.longPressDragSelect(sel,
+            onStart = { o -> dragY = o.y; indexAt(o.y)?.let { anchor = it; sel.beginDrag(it) }; dragging = true; haptic.performHapticFeedback(HapticFeedbackType.LongPress) },
+            onMove = { o -> dragY = o.y; extend() },
+            onEnd = { dragging = false })) {
+            items(items.size, key = { items[it].path }, contentType = { if (items[it].isDir) 0 else 1 }) { i ->
+                val f = items[i]; val checked = sel.isSelected(i); val active = sel.active
+                val dateStr = remember(f.modified) { Fmt.date(f.modified) }
+                val initial = remember(f.path, f.size) { initialSub(f, subtitleOf) }
+                val sub by produceState(initial, f.path, subtitleOf == null) {
+                    if (f.isDir && subtitleOf == null) value = "${DirCounts.get(f.path)} items"
                 }
-                Text(Fmt.date(it.modified), fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(Modifier.fillMaxWidth().height(68.dp)
+                    .background(if (checked) Teal.copy(alpha = .18f) else Color.Transparent)
+                    .clickable { if (active) sel.toggle(i) else open(pane, f, onOpen) }
+                    .padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (active) Checkbox(checked, { sel.toggle(i) }, colors = CheckboxDefaults.colors(checkedColor = Teal))
+                    RowIcon(f)
+                    Column(Modifier.weight(1f).padding(start = 14.dp)) {
+                        Text(f.name, fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(sub, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Text(dateStr, fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         }
+        FastScroller(items.size,
+            { state.firstVisibleItemIndex.toFloat() / maxOf(1, items.size - state.layoutInfo.visibleItemsInfo.size) },
+            state.isScrollInProgress, { state.scrollToItem(it) },
+            { fastLabel(items[it.coerceIn(0, items.lastIndex)], pane.sort) }, Modifier.align(Alignment.CenterEnd))
     }
 }
 
 @Composable
 fun FileGrid(pane: Pane, onOpen: (Pane, FileItem) -> Unit) {
     val state = rememberLazyGridState(); val items = pane.items; val sel = pane.selection
+    val haptic = LocalHapticFeedback.current
     var anchor by remember { mutableIntStateOf(-1) }
-    fun indexAt(o: Offset) = state.layoutInfo.visibleItemsInfo.firstOrNull {
-        o.x >= it.offset.x && o.x < it.offset.x + it.size.width && o.y >= it.offset.y && o.y < it.offset.y + it.size.height }?.index
+    var dragY by remember { mutableFloatStateOf(0f) }
+    var dragX by remember { mutableFloatStateOf(0f) }
+    var dragging by remember { mutableStateOf(false) }
+    var viewH by remember { mutableFloatStateOf(0f) }
+    fun indexAt(x: Float, y: Float): Int? = state.layoutInfo.visibleItemsInfo.firstOrNull {
+        x >= it.offset.x && x < it.offset.x + it.size.width && y >= it.offset.y && y < it.offset.y + it.size.height }?.index
+    fun extend() { indexAt(dragX, dragY)?.let { if (anchor >= 0) sel.dragTo(anchor, it) } }
+    AutoScroll(dragging, { dragY }, { viewH }, { state.scrollBy(it) }) { extend() }
 
-    LazyVerticalGrid(GridCells.Fixed(3), Modifier.fillMaxSize().pointerInput(items) {
-        detectDragGesturesAfterLongPress(
-            onDragStart = { o -> indexAt(o)?.let { anchor = it; sel.beginDrag(it) } },
-            onDrag = { c, _ -> indexAt(c.position)?.let { if (anchor >= 0) sel.dragTo(anchor, it) } })
-    }, state = state, contentPadding = PaddingValues(12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        items(items.size, key = { items[it].path }) { i ->
-            val it = items[i]; val checked = sel.isSelected(i); val active = sel.active
-            Column(Modifier.clickable { if (active) sel.toggle(i) else open(pane, it, onOpen) }.padding(bottom = 8.dp)) {
-                Box(Modifier.fillMaxWidth().aspectRatio(1f).background(if (checked) Teal.copy(alpha = .25f) else Color.Transparent)) {
-                    if (it.isDir) Box(Modifier.fillMaxSize(), Alignment.Center) { ItemIcon(it, 72.dp) } else Thumb(it, Modifier.fillMaxSize())
-                    if (active) Checkbox(checked, { sel.toggle(i) }, Modifier.align(Alignment.TopStart), colors = CheckboxDefaults.colors(checkedColor = Teal))
+    Box(Modifier.fillMaxSize()) {
+        LazyVerticalGrid(GridCells.Fixed(3), Modifier.fillMaxSize().onSizeChanged { viewH = it.height.toFloat() }.longPressDragSelect(sel,
+            onStart = { o -> dragX = o.x; dragY = o.y; indexAt(o.x, o.y)?.let { anchor = it; sel.beginDrag(it) }; dragging = true; haptic.performHapticFeedback(HapticFeedbackType.LongPress) },
+            onMove = { o -> dragX = o.x; dragY = o.y; extend() },
+            onEnd = { dragging = false }),
+            state = state, contentPadding = PaddingValues(12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            items(items.size, key = { items[it].path }) { i ->
+                val f = items[i]; val checked = sel.isSelected(i); val active = sel.active
+                Column(Modifier.clickable { if (active) sel.toggle(i) else open(pane, f, onOpen) }.padding(bottom = 8.dp)) {
+                    Box(Modifier.fillMaxWidth().aspectRatio(1f).background(if (checked) Teal.copy(alpha = .25f) else Color.Transparent)) {
+                        if (f.isDir) Box(Modifier.fillMaxSize(), Alignment.Center) { ItemIcon(f, 72.dp) } else Thumb(f, Modifier.fillMaxSize())
+                        if (f.kind == Kind.VIDEO) Icon(Icons.Default.PlayArrow, null, tint = Color.White, modifier = Modifier.align(Alignment.Center).size(32.dp))
+                        if (active) Checkbox(checked, { sel.toggle(i) }, Modifier.align(Alignment.TopStart), colors = CheckboxDefaults.colors(checkedColor = Teal))
+                    }
+                    Text(f.name, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
                 }
-                Text(it.name, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
             }
         }
+        FastScroller(items.size,
+            { state.firstVisibleItemIndex.toFloat() / maxOf(1, items.size - state.layoutInfo.visibleItemsInfo.size) },
+            state.isScrollInProgress, { state.scrollToItem(it) },
+            { fastLabel(items[it.coerceIn(0, items.lastIndex)], pane.sort) }, Modifier.align(Alignment.CenterEnd))
     }
 }
 
@@ -164,14 +219,23 @@ fun FileGrid(pane: Pane, onOpen: (Pane, FileItem) -> Unit) {
 @Composable
 fun GroupGrid(pane: Pane) {
     val g = pane.groups; val cat = (pane.loc as Loc.Category).cat
-    if (g.isEmpty()) { if (pane.loading) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Teal) else Box(Modifier.fillMaxSize(), Alignment.Center) { Text("Empty") }; return }
-    LazyVerticalGrid(GridCells.Fixed(3), Modifier.fillMaxSize(), contentPadding = PaddingValues(12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        items(g.size, key = { g[it].folder }) { i ->
-            val x = g[i]
-            Column(Modifier.clickable { pane.go(Loc.Category(cat, x.folder)) }.padding(bottom = 8.dp)) {
-                Thumb(FileItem(x.cover, x.cover.substringAfterLast('/'), false, 0, 0), Modifier.fillMaxWidth().aspectRatio(1f))
-                Text("${x.name} (${x.count})", fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
+    if (g.isEmpty()) {
+        if (pane.loading) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Teal) else Box(Modifier.fillMaxSize(), Alignment.Center) { Text("Empty") }
+        return
+    }
+    val state = rememberLazyGridState()
+    Box(Modifier.fillMaxSize()) {
+        LazyVerticalGrid(GridCells.Fixed(3), Modifier.fillMaxSize(), state = state, contentPadding = PaddingValues(12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            items(g.size, key = { g[it].folder }) { i ->
+                val x = g[i]
+                Column(Modifier.clickable { pane.go(Loc.Category(cat, x.folder)) }.padding(bottom = 8.dp)) {
+                    Thumb(FileItem(x.cover, x.cover.substringAfterLast('/'), false, 0, 0), Modifier.fillMaxWidth().aspectRatio(1f))
+                    Text("${x.name} (${x.count})", fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
+                }
             }
         }
+        FastScroller(g.size, { state.firstVisibleItemIndex.toFloat() / maxOf(1, g.size - state.layoutInfo.visibleItemsInfo.size) },
+            state.isScrollInProgress, { state.scrollToItem(it) },
+            { g[it.coerceIn(0, g.lastIndex)].name.take(1).uppercase() }, Modifier.align(Alignment.CenterEnd))
     }
 }

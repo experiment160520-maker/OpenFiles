@@ -28,13 +28,18 @@ data class FileItem(val path: String, val name: String, val isDir: Boolean, val 
 enum class SortBy { NAME, SIZE, DATE, TYPE }
 
 object Fmt {
+    private val trail = Regex("\\.?0+ ")
+    private val df = DateFormat.getDateInstance(DateFormat.SHORT)
     fun size(b: Long): String {
         if (b < 1024) return "$b B"
         val u = arrayOf("KB", "MB", "GB", "TB"); var v = b / 1024.0; var i = 0
         while (v >= 1024 && i < u.lastIndex) { v /= 1024; i++ }
-        return if (v >= 100) "%.0f %s".format(v, u[i]) else "%.2f %s".format(v, u[i]).replace(Regex("\\.?0+ "), " ")
+        return if (v >= 100) "%.0f %s".format(v, u[i]) else "%.2f %s".format(v, u[i]).replace(trail, " ")
     }
-    private val df = DateFormat.getDateInstance(DateFormat.SHORT)
     fun date(ms: Long): String = df.format(Date(ms))
     fun time(ms: Int): String { val s = ms / 1000; return "%02d:%02d".format(s / 60, s % 60) }
+    fun clock(ms: Long): String {
+        val s = ms / 1000; val h = s / 3600; val m = (s % 3600) / 60; val sec = s % 60
+        return if (h > 0) "%d:%02d:%02d".format(h, m, sec) else "%02d:%02d".format(m, sec)
+    }
 }

@@ -38,6 +38,7 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
     private val vm: BrowserViewModel by viewModels()
     private var granted by mutableStateOf(false)
+    private val notifLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
     private val permLauncher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { checkAccess() }
 
     private fun checkAccess() {
@@ -49,7 +50,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { OpenFilesTheme(vm.prefs.dark) { if (granted) App() else PermissionGate() } }
+        if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+            notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        setContent { OpenFilesTheme(vm.prefs.mode, vm.prefs.themeId) { if (granted) App() else PermissionGate() } }
     }
 
     @Composable private fun PermissionGate() = Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).padding(32.dp),
@@ -82,6 +85,10 @@ class MainActivity : ComponentActivity() {
         when (i.kind) {
             Kind.IMAGE -> files.filter { it.kind == Kind.IMAGE }.let { vm.viewer = Viewer.Images(it, it.indexOf(i)) }
             Kind.AUDIO -> files.filter { it.kind == Kind.AUDIO }.let { vm.viewer = Viewer.Audio(it, it.indexOf(i)) }
+            Kind.VIDEO -> files.filter { it.kind == Kind.VIDEO }.let { all ->
+                val at = all.indexOf(i).coerceAtLeast(0); val from = (at - 100).coerceAtLeast(0); val to = (at + 100).coerceAtMost(all.size)
+                vm.viewer = Viewer.Video(all.subList(from, to), at - from)
+            }
             else -> openExternal(i)
         }
     }
@@ -96,8 +103,9 @@ class MainActivity : ComponentActivity() {
         var searching by remember { mutableStateOf(false) }
         var query by remember { mutableStateOf("") }
         val drawer = rememberDrawerState(DrawerValue.Closed); val scope = rememberCoroutineScope()
-        val tb = TopAppBarDefaults.topAppBarColors(containerColor = Toolbar, titleContentColor = Color.White, navigationIconContentColor = Color.White, actionIconContentColor = Color.White)
+        val tb = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent, scrolledContainerColor = Color.Transparent, titleContentColor = Color.White, navigationIconContentColor = Color.White, actionIconContentColor = Color.White)
         val isFolder = loc is Loc.Folder; val inTrash = loc is Loc.Trash
+        val barMod = Modifier.toolbarBackground(vm.prefs.animate)
 
         BackHandler(enabled = vm.viewer != null || drawer.isOpen || sel.active || searching || loc != Loc.Home) {
             when {
@@ -108,6 +116,7 @@ class MainActivity : ComponentActivity() {
                 else -> pane.up(vm.roots)
             }
         }
+        LaunchedEffect(loc) { if (searching && loc !is Loc.Search && query.isNotBlank()) { searching = false; query = "" } }
         LaunchedEffect(query, searching) {
             if (!searching || query.isBlank()) return@LaunchedEffect
             delay(300)
@@ -136,13 +145,15 @@ class MainActivity : ComponentActivity() {
                                 IconButton({ vm.restore(false) }) { Icon(Icons.Default.Restore, "Restore") }
                                 IconButton({ vm.purge(false) }) { Icon(Icons.Default.DeleteForever, "Delete forever") }
                             } else {
-                                IconButton({ vm.copySel(false) }) { Icon(Icons.Default.ContentCopy, "Copy") }
-                                IconButton({ vm.copySel(true) }) { Icon(Icons.Default.ContentCut, "Move") }
                                 IconButton({ dialog = "delete" }) { Icon(Icons.Default.Delete, "Delete") }
                             }
                             IconButton({ menu = true }) { Icon(Icons.Default.MoreVert, null) }
                             DropdownMenu(menu, { menu = false }) {
                                 val one = if (sel.count == 1) sel.pick(pane.items).first() else null
+                                if (!inTrash) {
+                                    DropdownMenuItem({ Text("Copy") }, { vm.copySel(false); menu = false })
+                                    DropdownMenuItem({ Text("Move") }, { vm.copySel(true); menu = false })
+                                }
                                 DropdownMenuItem({ Text("Select all") }, { sel.selectAll(pane.items.size); menu = false })
                                 DropdownMenuItem({ Text("Invert selection") }, { sel.invert(pane.items.size); menu = false })
                                 if (!inTrash) {
@@ -162,7 +173,7 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }
                             }
-                        }, colors = tb)
+                        }, modifier = barMod, colors = tb)
                     else if (searching) TopAppBar(
                         title = {
                             val fr = remember { FocusRequester() }
@@ -171,7 +182,7 @@ class MainActivity : ComponentActivity() {
                                 colors = TextFieldDefaults.colors(focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
                                     focusedTextColor = Color.White, unfocusedTextColor = Color.White, focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent))
                         },
-                        navigationIcon = { IconButton({ searching = false; query = ""; pane.endSearch() }) { Icon(Icons.Default.ArrowBack, null) } }, colors = tb)
+                        navigationIcon = { IconButton({ searching = false; query = ""; pane.endSearch() }) { Icon(Icons.Default.ArrowBack, null) } }, modifier = barMod, colors = tb)
                     else TopAppBar(
                         title = { Text(when (loc) {
                             Loc.Home -> "Open Files"; is Loc.Folder -> vm.volumes.firstOrNull { it.dir == loc.dir }?.label ?: loc.dir.name
@@ -196,7 +207,7 @@ class MainActivity : ComponentActivity() {
                                 DropdownMenuItem({ Text(if (vm.dual) "Single pane" else "Dual pane") }, { vm.dual = !vm.dual; vm.active = 0; menu = false })
                                 DropdownMenuItem({ Text("Settings") }, { pane.go(Loc.Settings); menu = false })
                             }
-                        }, colors = tb)
+                        }, modifier = barMod, colors = tb)
                 }, bottomBar = {
                     vm.clipboard?.let { (p, mv) -> if (isFolder) Button({ vm.pasteHere() }, Modifier.fillMaxWidth().padding(8.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = Teal)) { Text("${if (mv) "Move" else "Paste"} ${p.size} item(s) here") } }
@@ -222,6 +233,7 @@ class MainActivity : ComponentActivity() {
             when (val v = vm.viewer) {
                 is Viewer.Images -> ImageViewer(v.items, v.index.coerceAtLeast(0), { vm.viewer = null }, { share(listOf(it)) },
                     { vm.deletePaths(listOf(it.path), false); vm.viewer = null }, { props = listOf(it) })
+                is Viewer.Video -> VideoPlayer(v.items, v.index.coerceAtLeast(0), { vm.viewer = null }, { openExternal(it) })
                 is Viewer.Audio -> AudioPlayer(v.items, v.index.coerceAtLeast(0), { vm.viewer = null }, { share(listOf(it)) })
                 null -> {}
             }

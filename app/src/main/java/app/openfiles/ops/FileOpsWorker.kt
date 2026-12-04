@@ -76,10 +76,14 @@ class FileOpsWorker(private val ctx: Context, p: WorkerParameters) : CoroutineWo
                 else -> for ((i, s) in srcs.withIndex()) {
                     if (isStopped) return@withContext Result.failure()
                     when (op) {
-                        Ops.COPY -> copyTree(s, uniqueFile(dest!!, s.name))
+                        Ops.COPY -> { guard(s, dest!!); copyTree(s, uniqueFile(dest, s.name)) }
                         Ops.MOVE -> {
-                            val t = uniqueFile(dest!!, s.name)
-                            if (s.renameTo(t)) { done += counts[i]; report() } else { copyTree(s, t); deleteTree(s, false) }
+                            guard(s, dest!!)
+                            if (s.parentFile?.canonicalPath == dest.canonicalPath) { done += counts[i]; report() }
+                            else {
+                                val t = uniqueFile(dest, s.name)
+                                if (s.renameTo(t)) { done += counts[i]; report() } else { copyTree(s, t); deleteTree(s, false) }
+                            }
                         }
                         Ops.TRASH -> trash(s, counts[i])
                         Ops.DELETE -> deleteTree(s, true)
@@ -102,6 +106,13 @@ class FileOpsWorker(private val ctx: Context, p: WorkerParameters) : CoroutineWo
     private suspend fun gate() { while (OpControl.paused && !isStopped) delay(200) }
     private fun countFiles(f: File): Int =
         if (f.isDirectory && !Files.isSymbolicLink(f.toPath())) 1 + (f.listFiles()?.sumOf { countFiles(it) } ?: 0) else 1
+
+    /** A folder can't be copied or moved into itself (would recurse forever). */
+    private fun guard(s: File, d: File) {
+        if (!s.isDirectory) return
+        val sp = s.canonicalPath; val dp = d.canonicalPath
+        if (dp == sp || dp.startsWith(sp + File.separator)) throw IOException("Can't copy or move a folder into itself")
+    }
 
     // ---- copy / move / delete / trash ----
     private suspend fun copyTree(src: File, dst: File) {

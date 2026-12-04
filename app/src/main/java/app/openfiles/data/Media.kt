@@ -2,56 +2,100 @@ package app.openfiles.data
 
 import android.content.Context
 import android.os.Environment
-import android.provider.MediaStore
-import android.provider.MediaStore.Files.FileColumns as C
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.*
+import java.io.File
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.attribute.BasicFileAttributes
 
 enum class Cat(val label: String, val grouped: Boolean = false) {
     IMAGES("Images", true), AUDIO("Audio"), VIDEOS("Videos", true), DOCUMENTS("Documents"),
     ARCHIVES("Archives"), APPS("Apps"), DOWNLOADS("Downloads"), NEW("New files"), LARGE("Large files")
 }
 
-/** Category views come from the local MediaStore index: instant, no directory walking, no network. */
-object MediaRepo {
-    private val URI = MediaStore.Files.getContentUri("external")
-    private val NOT_DIR = "${C.FORMAT} != 12289"
-    private fun like(vararg ext: String) = "(" + ext.joinToString(" OR ") { "${C.DATA} LIKE '%.$it'" } + ")"
+class Snapshot(val items: Map<Cat, List<FileItem>>) {
+    val sizes: Map<Cat, Long> = items.mapValues { e -> e.value.sumOf { it.size } }
+    fun list(c: Cat): List<FileItem> = items[c] ?: emptyList()
+    fun count(c: Cat): Int = items[c]?.size ?: 0
+    fun size(c: Cat): Long = sizes[c] ?: 0L
+}
 
-    private fun where(c: Cat): Pair<String, Array<String>> = when (c) {
-        Cat.IMAGES -> "${C.MEDIA_TYPE}=?" to arrayOf(C.MEDIA_TYPE_IMAGE.toString())
-        Cat.AUDIO -> "${C.MEDIA_TYPE}=?" to arrayOf(C.MEDIA_TYPE_AUDIO.toString())
-        Cat.VIDEOS -> "${C.MEDIA_TYPE}=?" to arrayOf(C.MEDIA_TYPE_VIDEO.toString())
-        Cat.DOCUMENTS -> ("(${C.MIME_TYPE}='application/pdf' OR ${C.MIME_TYPE}='application/msword' OR ${C.MIME_TYPE} LIKE 'application/vnd.%' OR ${C.MIME_TYPE} LIKE 'text/%') AND $NOT_DIR") to emptyArray()
-        Cat.ARCHIVES -> "${like("zip", "7z", "rar", "tar", "gz")} AND $NOT_DIR" to emptyArray()
-        Cat.APPS -> "${like("apk")} AND $NOT_DIR" to emptyArray()
-        Cat.DOWNLOADS -> "${C.DATA} LIKE ? AND $NOT_DIR" to arrayOf(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).path + "/%")
-        Cat.NEW -> "${C.DATE_ADDED} > ? AND $NOT_DIR AND ${C.SIZE} > 0" to arrayOf((System.currentTimeMillis() / 1000 - 7 * 86400).toString())
-        Cat.LARGE -> "${C.SIZE} > ? AND $NOT_DIR" to arrayOf("10485760")
-    }
+/**
+ * One background pass over all volumes classifies every file by extension. Home counts, category views and the
+ * storage analysis all read this single cached snapshot (instant after the first scan). It does not depend on the
+ * system media index, so Images / Videos / everything always get counts.
+ */
+object FsIndex {
+    var version by mutableIntStateOf(0); private set
+    @Volatile private var snap: Snapshot? = null
+    @Volatile private var at = 0L
+    @Volatile private var gen = 0
+    private var job: Deferred<Snapshot>? = null
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    fun query(ctx: Context, cat: Cat): List<FileItem> {
-        val (sel, args) = where(cat); val out = ArrayList<FileItem>()
-        ctx.contentResolver.query(URI, arrayOf(C.DATA, C.SIZE, C.DATE_MODIFIED), sel, args, null)?.use { c ->
-            while (c.moveToNext()) { val p = c.getString(0) ?: continue; out.add(FileItem(p, p.substringAfterLast('/'), false, c.getLong(1), c.getLong(2) * 1000)) }
+    fun invalidate() { gen++; at = 0L; version++ }
+
+    suspend fun get(ctx: Context): Snapshot {
+        val s = snap
+        if (s != null && System.currentTimeMillis() - at < 90_000L) return s
+        val app = ctx.applicationContext
+        val d = synchronized(this) {
+            job?.takeIf { it.isActive } ?: scope.async {
+                val g = gen
+                val r = runCatching { scan(app) }
+                val res = r.getOrElse { Snapshot(emptyMap()) }
+                snap = res
+                if (r.isSuccess && g == gen) at = System.currentTimeMillis()
+                res
+            }.also { job = it }
         }
-        return out
+        return d.await()
     }
 
-    /** (file count, total bytes) */
-    fun stats(ctx: Context, cat: Cat): Pair<Int, Long> {
-        val (sel, args) = where(cat); var n = 0; var sum = 0L
-        ctx.contentResolver.query(URI, arrayOf(C.SIZE), sel, args, null)?.use { c -> while (c.moveToNext()) { n++; sum += c.getLong(0) } }
-        return n to sum
-    }
-
-    /** total size of all files > 10 MB, plus the 3 biggest */
-    fun large(ctx: Context): Pair<Long, List<FileItem>> {
-        val (sel, args) = where(Cat.LARGE); var sum = 0L; val top = ArrayList<FileItem>()
-        ctx.contentResolver.query(URI, arrayOf(C.DATA, C.SIZE, C.DATE_MODIFIED), sel, args, "${C.SIZE} DESC")?.use { c ->
-            while (c.moveToNext()) {
-                sum += c.getLong(1)
-                if (top.size < 3) c.getString(0)?.let { p -> top.add(FileItem(p, p.substringAfterLast('/'), false, c.getLong(1), c.getLong(2) * 1000)) }
-            }
+    private fun scan(ctx: Context): Snapshot {
+        val roots = Volumes.list(ctx).map { it.dir }
+        val dl = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).path + "/"
+        val lists = Cat.entries.associateWith { ArrayList<FileItem>() }
+        fun add(c: Cat, i: FileItem) { lists.getValue(c).add(i) }
+        val weekAgo = System.currentTimeMillis() - 7L * 86_400_000L
+        val big = 10L * 1024 * 1024
+        val stack = ArrayDeque<Pair<File, Boolean>>()
+        roots.forEach { stack.addLast(it to false) }
+        while (stack.isNotEmpty()) {
+            val (dir, hidden) = stack.removeLast()
+            val ds = try { Files.newDirectoryStream(dir.toPath()) } catch (e: Exception) { continue }
+            try {
+                for (p in ds) {
+                    val name = p.fileName.toString()
+                    val a = try { Files.readAttributes(p, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS) } catch (e: Exception) { continue }
+                    if (a.isSymbolicLink) continue
+                    if (a.isDirectory) {
+                        if (name == "Android" && roots.contains(dir)) continue
+                        if (name == ".OpenFilesTrash") continue
+                        stack.addLast(p.toFile() to (hidden || name.startsWith(".")))
+                        continue
+                    }
+                    val size = a.size(); val mod = a.lastModifiedTime().toMillis(); val path = p.toString()
+                    val item = FileItem(path, name, false, size, mod)
+                    if (size > big) add(Cat.LARGE, item)              // hidden files count here only (e.g. .thumbnails)
+                    if (hidden || name.startsWith(".")) continue
+                    when (item.kind) {
+                        Kind.IMAGE -> add(Cat.IMAGES, item)
+                        Kind.AUDIO -> add(Cat.AUDIO, item)
+                        Kind.VIDEO -> add(Cat.VIDEOS, item)
+                        Kind.DOC, Kind.SHEET, Kind.SLIDES -> add(Cat.DOCUMENTS, item)
+                        Kind.ARCHIVE -> add(Cat.ARCHIVES, item)
+                        Kind.APK -> add(Cat.APPS, item)
+                        else -> {}
+                    }
+                    if (path.startsWith(dl)) add(Cat.DOWNLOADS, item)
+                    if (mod > weekAgo) add(Cat.NEW, item)
+                }
+            } finally { try { ds.close() } catch (e: Exception) { } }
         }
-        return sum to top
+        return Snapshot(lists)
     }
 }

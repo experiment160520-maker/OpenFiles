@@ -11,10 +11,14 @@ internal storage + SD + USB OTG volumes; background worker ops with pause / canc
 
 ## Build
 * **Android Studio:** open folder, Run.
-* **No PC:** push to GitHub; the *Build APK* workflow (Actions tab) uploads `OpenFiles-debug-apk`.
+* **No PC:** push to GitHub; the *Build APK* workflow (Actions tab) builds an optimized release APK and uploads `OpenFiles-apk`.
 
 ## Known limits
 * Cloud / Remote / network-access tiles are intentionally absent: they need internet, which this app never has.
 * Android 11+ blocks other apps' `Android/data` folders even with all-files access, so no per-app cache cleaner.
 * Video opens in your default player; music plays only while the player screen is open.
 * rar / tar / gz can be listed but not extracted. Not compiled or run on a device by the author of this scaffold: expect small fixes.
+
+## v0.2
+Optimized release build (smooth scrolling), filesystem index for category counts, thumbnails in lists/grids, Media3 video player,
+themes + animated toolbar, fast-scroll handle, drag-select with edge auto-scroll, app icon.

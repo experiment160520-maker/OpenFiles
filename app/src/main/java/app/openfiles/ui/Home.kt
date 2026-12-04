@@ -20,8 +20,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.openfiles.*
 import app.openfiles.data.*
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 
 private class Tile(val label: String, val sub: @Composable () -> String, val icon: @Composable () -> Unit, val onClick: () -> Unit)
 
@@ -34,7 +32,9 @@ private class Tile(val label: String, val sub: @Composable () -> String, val ico
 fun HomeScreen(vm: BrowserViewModel, pane: Pane) {
     val ctx = LocalContext.current
     @Composable fun catSub(c: Cat): String {
-        val s by produceState("", c) { value = withContext(Dispatchers.IO) { MediaRepo.stats(ctx, c).let { "${Fmt.size(it.second)} (${it.first})" } } }
+        val s by produceState("…", c, FsIndex.version) {
+            value = runCatching { FsIndex.get(ctx).let { "${Fmt.size(it.size(c))} (${it.count(c)})" } }.getOrDefault("")
+        }
         return s
     }
     val tiles = buildList {

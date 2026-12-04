@@ -1,0 +1,12 @@
+-ignorewarnings
+-dontwarn org.apache.commons.compress.**
+-dontwarn org.tukaani.**
+-dontwarn com.github.luben.**
+-dontwarn org.brotli.**
+-dontwarn org.objectweb.asm.**
+-dontwarn aQute.**
+-dontwarn org.osgi.**
+-keep class org.apache.commons.compress.** { *; }
+-keep class org.tukaani.xz.** { *; }
+-keep class app.openfiles.** { *; }
+-keepattributes *Annotation*

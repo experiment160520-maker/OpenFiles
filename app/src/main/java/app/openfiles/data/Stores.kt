@@ -2,19 +2,26 @@ package app.openfiles.data
 
 import android.content.Context
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import java.io.File
 
+enum class ThemeMode { SYSTEM, LIGHT, DARK, BLACK }
+
 /** All app state is plain local files / SharedPreferences. Nothing is ever transmitted. */
 class Prefs(ctx: Context) {
     private val sp = ctx.getSharedPreferences("prefs", 0)
-    var dark by mutableStateOf(sp.getBoolean("dark", false)); private set
+    var mode by mutableStateOf(ThemeMode.entries.getOrElse(sp.getInt("mode", 1)) { ThemeMode.LIGHT }); private set
+    var themeId by mutableIntStateOf(sp.getInt("theme", 0)); private set
+    var animate by mutableStateOf(sp.getBoolean("animate", true)); private set
     var showHidden by mutableStateOf(sp.getBoolean("hidden", false)); private set
     var grid by mutableStateOf(sp.getBoolean("grid", false)); private set
-    fun setDark(v: Boolean) { dark = v; sp.edit().putBoolean("dark", v).apply() }
+    fun updateMode(m: ThemeMode) { mode = m; sp.edit().putInt("mode", m.ordinal).apply() }
+    fun updateTheme(i: Int) { themeId = i; sp.edit().putInt("theme", i).apply() }
+    fun updateAnimate(v: Boolean) { animate = v; sp.edit().putBoolean("animate", v).apply() }
     fun setHidden(v: Boolean) { showHidden = v; sp.edit().putBoolean("hidden", v).apply() }
-    fun setGrid(v: Boolean) { grid = v; sp.edit().putBoolean("grid", v).apply() }
+    fun updateGrid(v: Boolean) { grid = v; sp.edit().putBoolean("grid", v).apply() }
 }
 
 object Bookmarks {
@@ -34,6 +41,7 @@ object TrashStore {
     private fun write(ctx: Context, l: List<Pair<String, String>>) = index(ctx).writeText(l.joinToString("\n") { "${it.first}\t${it.second}" })
 
     fun add(ctx: Context, trashed: File, orig: File) { index(ctx).appendText("${trashed.path}\t${orig.path}\n") }
+    fun map(ctx: Context): Map<String, String> = read(ctx).toMap()
     fun origOf(ctx: Context, trashed: String): String? = read(ctx).firstOrNull { it.first == trashed }?.second
     fun items(ctx: Context): List<FileItem> = read(ctx).mapNotNull { (t, o) ->
         val f = File(t); if (!f.exists()) null else FileItem(t, File(o).name, f.isDirectory, if (f.isDirectory) 0 else f.length(), f.lastModified())

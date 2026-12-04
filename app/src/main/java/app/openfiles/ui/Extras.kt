@@ -1,6 +1,11 @@
 package app.openfiles.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -27,17 +32,12 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 // ---------- Storage analysis (matches the reference "Storage Analysis" cards) ----------
-private data class Analysis(val sizes: Map<Cat, Long>, val largeTotal: Long, val large: List<FileItem>)
-
 @Composable
 fun AnalysisScreen(vm: BrowserViewModel, pane: Pane) {
     val ctx = LocalContext.current; val root = vm.volumes[0].dir
-    val a by produceState<Analysis?>(null) {
-        value = withContext(Dispatchers.IO) {
-            val m = listOf(Cat.IMAGES, Cat.AUDIO, Cat.VIDEOS, Cat.DOCUMENTS, Cat.ARCHIVES, Cat.APPS, Cat.DOWNLOADS).associateWith { MediaRepo.stats(ctx, it).second }
-            val (t, top) = MediaRepo.large(ctx); Analysis(m, t, top)
-        }
-    }
+    val snap by produceState<Snapshot?>(null, FsIndex.version) { value = runCatching { FsIndex.get(ctx) }.getOrNull() }
+    val a = snap
+    val top = remember(a) { a?.list(Cat.LARGE)?.sortedByDescending { it.size }?.take(3) ?: emptyList() }
     val total = root.totalSpace; val usedB = total - root.freeSpace; val pct = if (total == 0L) 0 else (usedB * 100 / total).toInt()
     var more by remember { mutableStateOf(false) }
     var chosen by remember { mutableStateOf(setOf<String>()) }
@@ -51,24 +51,24 @@ fun AnalysisScreen(vm: BrowserViewModel, pane: Pane) {
             }
             Text("$pct%", fontSize = 36.sp, fontWeight = FontWeight.Bold, modifier = Modifier.fillMaxWidth().padding(top = 8.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
             LinearProgressIndicator({ pct / 100f }, Modifier.fillMaxWidth().padding(vertical = 8.dp), color = Teal, trackColor = Color(0xFFDDDDDD))
-            val s = a?.sizes ?: emptyMap()
-            val known = listOf(Cat.IMAGES, Cat.AUDIO, Cat.VIDEOS, Cat.DOCUMENTS, Cat.ARCHIVES).sumOf { s[it] ?: 0L }
+            fun sz(c: Cat) = a?.size(c) ?: 0L
+            val known = listOf(Cat.IMAGES, Cat.AUDIO, Cat.VIDEOS, Cat.DOCUMENTS, Cat.ARCHIVES).sumOf { sz(it) }
             val rows = mutableListOf<Triple<String, ImageVector, Long>>(
-                Triple("Images", Icons.Default.Image, s[Cat.IMAGES] ?: 0), Triple("Audio", Icons.Default.MusicNote, s[Cat.AUDIO] ?: 0),
-                Triple("Videos", Icons.Default.Movie, s[Cat.VIDEOS] ?: 0), Triple("Documents", Icons.Default.Notes, s[Cat.DOCUMENTS] ?: 0),
-                Triple("Archives", Icons.Default.FolderZip, s[Cat.ARCHIVES] ?: 0), Triple("Others", Icons.Default.MoreHoriz, (usedB - known).coerceAtLeast(0)))
-            if (more) { rows.add(Triple("Apps", Icons.Default.Android, s[Cat.APPS] ?: 0)); rows.add(Triple("Downloads", Icons.Default.Download, s[Cat.DOWNLOADS] ?: 0)) }
+                Triple("Images", Icons.Default.Image, sz(Cat.IMAGES)), Triple("Audio", Icons.Default.MusicNote, sz(Cat.AUDIO)),
+                Triple("Videos", Icons.Default.Movie, sz(Cat.VIDEOS)), Triple("Documents", Icons.Default.Notes, sz(Cat.DOCUMENTS)),
+                Triple("Archives", Icons.Default.FolderZip, sz(Cat.ARCHIVES)), Triple("Others", Icons.Default.MoreHoriz, (usedB - known).coerceAtLeast(0)))
+            if (more) { rows.add(Triple("Apps", Icons.Default.Android, sz(Cat.APPS))); rows.add(Triple("Downloads", Icons.Default.Download, sz(Cat.DOWNLOADS))) }
             rows.chunked(2).forEach { r -> Row(Modifier.fillMaxWidth().padding(vertical = 6.dp)) { r.forEach { (n, ic, v) ->
                 Row(Modifier.weight(1f).padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(ic, null, Modifier.size(22.dp), tint = Color(0xFF555555)); Spacer(Modifier.width(10.dp))
-                    Text(n, Modifier.weight(1f), fontSize = 17.sp); Text(Fmt.size(v), fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Icon(ic, null, Modifier.size(22.dp), tint = Color(0xFF777777)); Spacer(Modifier.width(10.dp))
+                    Text(n, Modifier.weight(1f), fontSize = 17.sp); Text(if (a == null) "…" else Fmt.size(v), fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 } } } }
             HorizontalDivider(Modifier.padding(top = 4.dp)); TextButton({ more = !more }, Modifier.fillMaxWidth()) { Text(if (more) "LESS" else "MORE", color = MaterialTheme.colorScheme.onSurface) }
         }
         AnalysisCard {
-            Row(verticalAlignment = Alignment.Bottom) { Text("Large files", fontSize = 26.sp); Spacer(Modifier.width(10.dp)); Text(Fmt.size(a?.largeTotal ?: 0), fontSize = 22.sp, color = Teal) }
+            Row(verticalAlignment = Alignment.Bottom) { Text("Large files", fontSize = 26.sp); Spacer(Modifier.width(10.dp)); Text(Fmt.size(a?.size(Cat.LARGE) ?: 0), fontSize = 22.sp, color = Teal) }
             Text("Files larger than 10 MB", fontSize = 16.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 8.dp))
-            a?.large?.forEach { f ->
+            top.forEach { f ->
                 Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(f.path in chosen, { chosen = if (it) chosen + f.path else chosen - f.path }, colors = CheckboxDefaults.colors(checkedColor = Teal))
                     Column(Modifier.weight(1f)) {
@@ -115,9 +115,29 @@ fun SettingsScreen(vm: BrowserViewModel) {
         Switch(v, set, colors = SwitchDefaults.colors(checkedTrackColor = Teal))
     }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        Toggle("Dark content", "Default is light content under a dark toolbar", p.dark, p::setDark)
+        Text("Appearance", Modifier.padding(16.dp, 16.dp, 16.dp, 4.dp), fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Teal)
+        Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(ThemeMode.SYSTEM to "System", ThemeMode.LIGHT to "Light", ThemeMode.DARK to "Dark", ThemeMode.BLACK to "AMOLED black").forEach { (m, n) ->
+                FilterChip(p.mode == m, { p.updateMode(m) }, { Text(n) })
+            }
+        }
+        Text("Accent colour", Modifier.padding(16.dp, 14.dp, 16.dp, 4.dp), fontSize = 16.sp)
+        Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp)) {
+            AppThemes.forEachIndexed { i, t ->
+                val on = p.themeId == i
+                Column(Modifier.clickable { p.updateTheme(i) }.padding(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(Modifier.size(48.dp).clip(CircleShape).background(Brush.linearGradient(listOf(t.barA, t.barB)))
+                        .border(if (on) 3.dp else 1.dp, if (on) t.accent else Color.Gray, CircleShape), Alignment.Center) {
+                        Box(Modifier.size(20.dp).clip(CircleShape).background(t.accent))
+                    }
+                    Text(t.name, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
+                }
+            }
+        }
+        Toggle("Animated toolbar colours", "Slow colour shift in the top bar", p.animate, p::updateAnimate)
+        HorizontalDivider()
         Toggle("Show hidden files", "Files starting with a dot", p.showHidden, vm::setHidden)
-        Toggle("Grid view", "Thumbnails instead of rows", p.grid, p::setGrid)
+        Toggle("Grid view", "Thumbnails instead of rows", p.grid, p::updateGrid)
         HorizontalDivider()
         Column(Modifier.padding(16.dp)) {
             Text("Privacy", fontSize = 18.sp, fontWeight = FontWeight.Bold)
