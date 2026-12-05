@@ -42,9 +42,15 @@ class MainActivity : ComponentActivity() {
     private val permLauncher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { checkAccess() }
 
     private fun checkAccess() {
-        granted = if (Build.VERSION.SDK_INT >= 30) Environment.isExternalStorageManager()
+        val g = if (Build.VERSION.SDK_INT >= 30) Environment.isExternalStorageManager()
         else ContextCompat.checkSelfPermission(this, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
-        if (granted) { vm.refreshVolumes(); vm.reloadAll() }
+        val was = granted
+        granted = g
+        if (g) {
+            vm.refreshVolumes()
+            // only when access has just been granted: reloading on every resume would wipe your selection
+            if (!was) { vm.warmUp(); vm.reloadPanes() }
+        }
     }
     override fun onResume() { super.onResume(); checkAccess() }
 

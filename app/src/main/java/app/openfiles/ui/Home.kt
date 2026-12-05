@@ -15,6 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -24,7 +25,7 @@ import app.openfiles.data.*
 private class Tile(val label: String, val sub: @Composable () -> String, val icon: @Composable () -> Unit, val onClick: () -> Unit)
 
 @Composable private fun Boxed(icon: ImageVector, tint: Color) = Box(
-    Modifier.size(64.dp).border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(16.dp)), Alignment.Center) {
+    Modifier.size(64.dp).border(1.dp, LocalAppTheme.current.let { if (it.vivid) it.accent.copy(alpha = .45f) else MaterialTheme.colorScheme.outlineVariant }, RoundedCornerShape(16.dp)), Alignment.Center) {
     Icon(icon, null, tint = tint, modifier = Modifier.size(38.dp))
 }
 
@@ -33,7 +34,7 @@ fun HomeScreen(vm: BrowserViewModel, pane: Pane) {
     val ctx = LocalContext.current
     @Composable fun catSub(c: Cat): String {
         val s by produceState("…", c, FsIndex.version) {
-            value = runCatching { FsIndex.get(ctx).let { "${Fmt.size(it.size(c))} (${it.count(c)})" } }.getOrDefault("")
+            value = runCatching { FsIndex.get(ctx).let { snap -> "${Fmt.size(snap.size(c))} (${String.format("%,d", snap.count(c))})" } }.getOrDefault("")
         }
         return s
     }
@@ -58,7 +59,7 @@ fun HomeScreen(vm: BrowserViewModel, pane: Pane) {
             Column(Modifier.clickable { t.onClick() }.padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 t.icon(); Spacer(Modifier.height(6.dp))
                 Text(t.label, fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(t.sub(), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                Text(t.sub(), fontSize = 12.sp, lineHeight = 15.sp, textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
             }
         }
     }

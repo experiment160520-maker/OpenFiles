@@ -66,7 +66,7 @@ fun PaneView(vm: BrowserViewModel, pane: Pane, index: Int, modifier: Modifier, o
 // ---------- crumbs ----------
 @Composable private fun CrumbRow(pane: Pane, content: @Composable RowScope.() -> Unit, trailing: @Composable () -> Unit = {}) {
     Row(Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Icon(Icons.Default.Home, null, tint = Color(0xFFE53935), modifier = Modifier.size(32.dp).clickable { pane.go(Loc.Home) })
+        Icon(Icons.Default.Home, null, tint = LocalAppTheme.current.home, modifier = Modifier.size(32.dp).clickable { pane.go(Loc.Home) })
         Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically, content = content)
         trailing()
     }
@@ -97,6 +97,14 @@ fun PaneView(vm: BrowserViewModel, pane: Pane, index: Int, modifier: Modifier, o
     }
 }
 
+@Composable private fun Indexing() {
+    Column(Modifier.fillMaxWidth()) {
+        LinearProgressIndicator(Modifier.fillMaxWidth(), color = Teal)
+        Text("Indexing your files… ${String.format("%,d", FsIndex.scanned)} found so far.\nThis is only slow the first time.",
+            Modifier.padding(16.dp), fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
 // ---------- items ----------
 @Composable
 fun ItemsView(vm: BrowserViewModel, pane: Pane, onOpen: (Pane, FileItem) -> Unit, showPath: Boolean = false, trash: Boolean = false) {
@@ -105,7 +113,7 @@ fun ItemsView(vm: BrowserViewModel, pane: Pane, onOpen: (Pane, FileItem) -> Unit
     val grid = (vm.prefs.grid || cat == Cat.IMAGES || cat == Cat.VIDEOS) && !trash
     val orig = remember(pane.items, trash) { if (trash) TrashStore.map(ctx) else emptyMap() }
     when {
-        pane.items.isEmpty() && pane.loading -> LinearProgressIndicator(Modifier.fillMaxWidth(), color = Teal)
+        pane.items.isEmpty() && pane.loading -> if (cat != null) Indexing() else LinearProgressIndicator(Modifier.fillMaxWidth(), color = Teal)
         pane.items.isEmpty() -> Box(Modifier.fillMaxSize(), Alignment.Center) { Text("Empty", color = MaterialTheme.colorScheme.onSurfaceVariant) }
         grid -> FileGrid(pane, onOpen)
         else -> Column(Modifier.fillMaxSize()) {
@@ -220,7 +228,7 @@ fun FileGrid(pane: Pane, onOpen: (Pane, FileItem) -> Unit) {
 fun GroupGrid(pane: Pane) {
     val g = pane.groups; val cat = (pane.loc as Loc.Category).cat
     if (g.isEmpty()) {
-        if (pane.loading) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Teal) else Box(Modifier.fillMaxSize(), Alignment.Center) { Text("Empty") }
+        if (pane.loading) Indexing() else Box(Modifier.fillMaxSize(), Alignment.Center) { Text("Empty") }
         return
     }
     val state = rememberLazyGridState()

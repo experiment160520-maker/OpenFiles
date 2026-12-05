@@ -115,13 +115,16 @@ fun SettingsScreen(vm: BrowserViewModel) {
         Switch(v, set, colors = SwitchDefaults.colors(checkedTrackColor = Teal))
     }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        Box(Modifier.fillMaxWidth().height(56.dp).toolbarBackground(p.animate), Alignment.CenterStart) {
+            Text("Live preview of your toolbar", Modifier.padding(start = 20.dp), color = Color.White, fontSize = 18.sp)
+        }
         Text("Appearance", Modifier.padding(16.dp, 16.dp, 16.dp, 4.dp), fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Teal)
         Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf(ThemeMode.SYSTEM to "System", ThemeMode.LIGHT to "Light", ThemeMode.DARK to "Dark", ThemeMode.BLACK to "AMOLED black").forEach { (m, n) ->
                 FilterChip(p.mode == m, { p.updateMode(m) }, { Text(n) })
             }
         }
-        Text("Accent colour", Modifier.padding(16.dp, 14.dp, 16.dp, 4.dp), fontSize = 16.sp)
+        Text("Theme  (Classic = original look)", Modifier.padding(16.dp, 14.dp, 16.dp, 4.dp), fontSize = 16.sp)
         Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp)) {
             AppThemes.forEachIndexed { i, t ->
                 val on = p.themeId == i

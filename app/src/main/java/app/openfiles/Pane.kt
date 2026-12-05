@@ -51,7 +51,7 @@ class Pane(private val scope: CoroutineScope, private val app: Application, priv
             is Loc.Folder -> job = scope.launch { loading = true; DirectoryLister.list(l.dir, prefs.showHidden, sort).collect { items = it }; loading = false }
             is Loc.Category -> job = scope.launch {
                 loading = true
-                val all = runCatching { FsIndex.get(app).list(l.cat) }.getOrDefault(emptyList())
+                val all = runCatching { FsIndex.get(app, strict = true).list(l.cat) }.getOrDefault(emptyList())
                 withContext(Dispatchers.Default) {
                     if (l.cat.grouped && l.folder == null) {
                         groups = all.groupBy { it.path.substringBeforeLast('/') }.map { (f, v) ->

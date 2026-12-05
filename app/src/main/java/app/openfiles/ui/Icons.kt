@@ -15,6 +15,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -23,12 +24,16 @@ import app.openfiles.data.Kind
 
 /** Stacked-paper tan folder with an optional white badge tile (Movies, Music, Pictures ...). */
 @Composable fun FolderIcon(dp: Dp = 48.dp, badge: ImageVector? = null, tint: Color = Color.Gray) {
+    val th = LocalAppTheme.current
+    val c1 = if (th.vivid) lerp(th.folder, Color.White, .55f) else Color(0xFFF0D9AE)
+    val c2 = if (th.vivid) lerp(th.folder, Color.White, .30f) else Color(0xFFEBC98A)
+    val c3 = th.folder
     Box(Modifier.size(dp), Alignment.BottomStart) {
         Canvas(Modifier.fillMaxSize()) {
             val w = size.width; val h = size.height
-            drawRoundRect(Color(0xFFF0D9AE), Offset(w * .10f, h * .10f), Size(w * .80f, h * .30f), CornerRadius(w * .05f))
-            drawRoundRect(Color(0xFFEBC98A), Offset(w * .05f, h * .18f), Size(w * .90f, h * .30f), CornerRadius(w * .05f))
-            drawRoundRect(FolderTan, Offset(0f, h * .28f), Size(w, h * .64f), CornerRadius(w * .07f))
+            drawRoundRect(c1, Offset(w * .10f, h * .10f), Size(w * .80f, h * .30f), CornerRadius(w * .05f))
+            drawRoundRect(c2, Offset(w * .05f, h * .18f), Size(w * .90f, h * .30f), CornerRadius(w * .05f))
+            drawRoundRect(c3, Offset(0f, h * .28f), Size(w, h * .64f), CornerRadius(w * .07f))
         }
         if (badge != null) Box(Modifier.padding(start = dp * .10f, bottom = dp * .14f).size(dp * .46f)
             .background(Color.White, RoundedCornerShape(dp * .08f)), Alignment.Center) { Icon(badge, null, tint = tint, modifier = Modifier.size(dp * .34f)) }

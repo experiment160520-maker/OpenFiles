@@ -38,6 +38,8 @@ class BrowserViewModel(private val app: Application) : AndroidViewModel(app) {
 
     init { panes[0].go(Loc.Home); panes[1].go(Loc.Folder(volumes[0].dir)) }
 
+    fun warmUp() { viewModelScope.launch { runCatching { FsIndex.get(app) } } }
+    fun reloadPanes() { panes.forEach { it.reload() } }
     fun refreshVolumes() { volumes = Volumes.list(app) }
     fun reloadAll() { FsIndex.invalidate(); DirCounts.clear(); panes.forEach { it.reload() } }
     fun setHidden(v: Boolean) { prefs.setHidden(v); panes.forEach { it.reload() } }
